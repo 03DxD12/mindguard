@@ -246,17 +246,24 @@
   }
 
   .moodGrid {
-    grid-template-columns: repeat(5, minmax(52px, 1fr));
-    overflow-x: auto;
-    padding-bottom: 4px;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
   }
 
   .moodBtn {
-    min-height: 88px;
+    min-height: 76px;
+    padding: 8px 4px;
+    border-radius: 14px;
   }
 
   .actionGrid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .actionCard {
+    min-height: 104px;
+    padding: 14px 12px;
   }
 }
 

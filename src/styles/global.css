@@ -61,7 +61,17 @@ body {
   color: var(--text);
   min-height: 100vh;
   min-height: 100dvh;
+  overscroll-behavior-y: contain;
+  -webkit-tap-highlight-color: transparent;
   -webkit-font-smoothing: antialiased;
+}
+
+button,
+a,
+select,
+input,
+textarea {
+  touch-action: manipulation;
 }
 
 [data-theme="dark"] body {
@@ -109,8 +119,15 @@ body {
 .content {
   flex: 1;
   overflow-y: auto;
-  padding: 20px;
+  overflow-x: hidden;
+  padding: clamp(14px, 3vw, 20px);
   scroll-behavior: smooth;
+}
+
+@media (max-width: 899px) {
+  .content {
+    padding-bottom: calc(var(--nav-height) + env(safe-area-inset-bottom) + 16px);
+  }
 }
 
 /* Scrollbar styling */
