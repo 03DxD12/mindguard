@@ -740,6 +740,11 @@ function getNextDemoAffirmation(): string {
 // ── 4. Global Interceptors Registration ─────────────────────────────────────
 
 export function initDemoInterceptors(): void {
+  const apiBase = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+  if (apiBase) {
+    axios.defaults.baseURL = apiBase;
+  }
+
   // A. Hook Axios for /api/admin calls
   axios.interceptors.response.use(
     response => response,
@@ -783,8 +788,13 @@ export function initDemoInterceptors(): void {
         return nativeFetch(input, init);
       }
 
+      const targetInput: RequestInfo | URL =
+        apiBase && typeof input === 'string' && input.startsWith('/api/')
+          ? `${apiBase}${input}`
+          : input;
+
       try {
-        const response = await nativeFetch(input, init);
+        const response = await nativeFetch(targetInput, init);
         // If server returned 404 or 502/503 for an API call (typical of static GitHub Pages hosting)
         if (!response.ok && (response.status === 404 || response.status >= 500)) {
           const fallbackData = handleDemoApiRequest(url, init?.method, init?.body);

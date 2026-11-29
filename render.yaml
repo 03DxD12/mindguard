@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: minguard-api
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements-render.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: MINGUARD_USE_LOCAL_MINILM
+        value: "false"
+      - key: MINGUARD_ALLOW_MODEL_DOWNLOAD
+        value: "false"
+      - key: ALLOWED_ORIGINS
+        value: "https://03dxd12.github.io,http://localhost:5173"
+      - key: MINGUARD_AUTH_SECRET
+        generateValue: true
+      - key: GITHUB_MODELS_TOKEN
+        sync: false
+

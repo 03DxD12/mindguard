@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+scikit-learn
+sqlalchemy
+pydantic
+nltk
+rapidfuzz
+bcrypt
+numpy
+
