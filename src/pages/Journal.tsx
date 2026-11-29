@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { FaBook, FaTrash, FaPlus, FaTimes, FaHeart, FaMagic, FaLightbulb } from 'react-icons/fa';
 import { AnimatedItem } from '../components/AnimatedItem';
 import { JournalService, JournalEntry, WeeklyReflection } from '../services/journal';
@@ -24,6 +25,7 @@ const MOODS = [
 
 export const Journal: React.FC = () => {
   const { user } = useAuth();
+  const navigate = useNavigate();
   const userId = user?.id || 0;
 
   const [entries, setEntries] = useState<JournalEntry[]>([]);
@@ -33,11 +35,14 @@ export const Journal: React.FC = () => {
   const [selectedMood, setSelectedMood] = useState<string | null>(null);
   const [currentPrompt, setCurrentPrompt] = useState(PROMPTS[0]);
   const [showSaveMessage, setShowSaveMessage] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     if (userId) {
       loadData();
+    } else {
+      setLoading(false);
     }
   }, [userId]);
 
@@ -65,6 +70,7 @@ export const Journal: React.FC = () => {
 
   const handleSave = async () => {
     if (!currentText.trim() && !selectedMood) return;
+    setErrorMessage(null);
 
     try {
       const newEntry = await JournalService.saveEntry(userId, currentText.trim(), selectedMood || undefined);
@@ -81,15 +87,18 @@ export const Journal: React.FC = () => {
       setReflection(aiReflection);
     } catch (e) {
       console.error("Failed to save entry", e);
+      setErrorMessage("Could not save your journal entry. Please try again.");
     }
   };
 
   const handleDelete = async (id: number) => {
+    setErrorMessage(null);
     try {
       await JournalService.deleteEntry(userId, id);
       setEntries(entries.filter(entry => entry.id !== id));
     } catch (e) {
       console.error("Failed to delete entry", e);
+      setErrorMessage("Could not delete this journal entry. Please try again.");
     }
   };
 
@@ -126,9 +135,15 @@ export const Journal: React.FC = () => {
       )}
 
       {showSaveMessage && (
-        <div className={styles.saveFeedback}>
+        <div className={styles.saveFeedback} role="status">
           <FaHeart className={styles.heartIcon} />
           You did well sharing today. AI has analyzed your themes for your reflection.
+        </div>
+      )}
+
+      {errorMessage && (
+        <div role="alert" style={{ color: '#b91c1c', backgroundColor: '#fef2f2', padding: '0.75rem 1rem', borderRadius: '0.75rem', marginBottom: '1rem', fontSize: '0.875rem' }}>
+          {errorMessage}
         </div>
       )}
 
@@ -146,6 +161,7 @@ export const Journal: React.FC = () => {
           <div className={styles.editorHeader}>
             <span className={styles.validationText}>This is your safe space. No judgment here.</span>
             <button 
+              type="button"
               className={styles.discardBtn}
               onClick={() => {
                 setIsWriting(false);
@@ -153,6 +169,7 @@ export const Journal: React.FC = () => {
                 setSelectedMood(null);
               }}
               title="Discard"
+              aria-label="Discard draft"
             >
               <FaTimes />
             </button>
@@ -214,9 +231,11 @@ export const Journal: React.FC = () => {
                     <span className={styles.entryDate}>{new Date(entry.date).toLocaleString()}</span>
                   </div>
                   <button 
+                    type="button"
                     className={styles.deleteBtn}
                     onClick={() => handleDelete(entry.id)}
                     title="Delete Entry"
+                    aria-label="Delete journal entry"
                   >
                     <FaTrash />
                   </button>
@@ -238,7 +257,7 @@ export const Journal: React.FC = () => {
       </div>
 
       <div className={styles.crisisFooter}>
-        <p>Need immediate support? <button className={styles.crisisLink} onClick={() => alert("Please contact emergency resources. You are not alone.")}>Tap here for emergency resources.</button></p>
+        <p>Need immediate support? <button type="button" className={styles.crisisLink} onClick={() => navigate('/emergency')}>Tap here for emergency resources.</button></p>
       </div>
     </div>
   );

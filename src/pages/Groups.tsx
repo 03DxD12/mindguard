@@ -1,10 +1,11 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Card } from '../components/Card';
 import { Button } from '../components/Button';
 
 export const Groups: React.FC = () => {
   const navigate = useNavigate();
+  const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
 
   const groups = [
     {
@@ -28,13 +29,19 @@ export const Groups: React.FC = () => {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center gap-2">
-        <Button variant="ghost" size="sm" onClick={() => navigate('/dashboard')}>
+        <Button variant="ghost" size="sm" aria-label="Back to dashboard" onClick={() => navigate('/dashboard')}>
           ←
         </Button>
         <h3 className="text-xl font-bold text-primary m-0">Ka-PEER Yu Groups</h3>
       </div>
 
       <p className="text-gray-500 text-sm">Join a student-led support group. Anonymous & safe.</p>
+
+      {selectedGroup && (
+        <div role="status" className="text-sm text-teal-900 bg-teal-50 border border-teal-200 p-3 rounded-xl">
+          Pilot preview: <strong>{selectedGroup}</strong> registration is coordinated through the LSPU-SPCC Guidance Office / Ka-PEER Yu facilitators rather than automated online enrollment.
+        </div>
+      )}
 
       {groups.map(group => (
         <Card key={group.id} className="flex flex-col gap-2">
@@ -48,8 +55,13 @@ export const Groups: React.FC = () => {
             {group.schedule} · Facilitator: {group.facilitator}
           </p>
           <div className="mt-2">
-            <Button variant="outline" size="sm" className="w-full">
-              Join Group
+            <Button
+              variant="outline"
+              size="sm"
+              className="w-full"
+              onClick={() => setSelectedGroup(group.name)}
+            >
+              Request Group Info
             </Button>
           </div>
         </Card>

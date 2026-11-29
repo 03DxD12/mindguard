@@ -24,6 +24,8 @@ export const Wellness: React.FC = () => {
   useEffect(() => {
     if (userId) {
       loadData();
+    } else {
+      setLoading(false);
     }
   }, [userId]);
 
@@ -67,7 +69,7 @@ export const Wellness: React.FC = () => {
   return (
     <div className="flex flex-col gap-4 pb-10">
       <div className="flex items-center gap-2">
-        <Button variant="ghost" size="sm" onClick={() => navigate('/dashboard')}>
+        <Button variant="ghost" size="sm" aria-label="Back to dashboard" onClick={() => navigate('/dashboard')}>
           ←
         </Button>
         <h3 className="text-xl font-bold text-primary m-0">My Wellness</h3>
@@ -79,15 +81,17 @@ export const Wellness: React.FC = () => {
       <Card className="flex flex-col gap-4">
         <div className="flex justify-between px-2">
           {['😄', '🙂', '😐', '😔', '😫'].map((emoji, idx) => {
-            const labels = ['Great', 'Good', 'Okay', 'Down', 'Crisis'];
+            const moodLabels = ['Great', 'Good', 'Okay', 'Down', 'Crisis'];
             return (
               <button
                 key={idx}
-                onClick={() => handleLogMood(labels[idx])}
-                className="flex flex-col items-center gap-1 hover:scale-110 transition-transform"
+                type="button"
+                aria-label={`Log mood as ${moodLabels[idx]}`}
+                onClick={() => handleLogMood(moodLabels[idx])}
+                className="flex flex-col items-center gap-1 hover:scale-110 transition-transform min-w-[44px] min-h-[44px] justify-center"
               >
-                <span className="text-3xl">{emoji}</span>
-                <span className="text-xs text-gray-500">{labels[idx]}</span>
+                <span className="text-3xl" aria-hidden="true">{emoji}</span>
+                <span className="text-xs text-gray-500">{moodLabels[idx]}</span>
               </button>
             );
           })}
@@ -99,7 +103,7 @@ export const Wellness: React.FC = () => {
           <h4 className="font-bold text-gray-700 mt-2">Personal Analytics</h4>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <Card title="Mood Trend">
-              <div h-48 style={{ height: 180 }}>
+              <div className="h-48" style={{ height: 180 }}>
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={analytics.daily_data}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} />
@@ -173,8 +177,10 @@ export const Wellness: React.FC = () => {
                   })}</div>
                 </div>
                 <button 
+                  type="button"
+                  aria-label={`Delete ${entry.mood} mood entry`}
                   onClick={() => handleDeleteMood(entry.id)}
-                  className="text-gray-300 hover:text-red-500 text-lg transition-colors"
+                  className="text-gray-400 hover:text-red-500 text-lg transition-colors min-w-[40px] min-h-[40px] flex items-center justify-center"
                 >
                   ×
                 </button>
