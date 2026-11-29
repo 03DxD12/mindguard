@@ -1,6 +1,7 @@
-﻿import React from "react";
+import React from "react";
 import styles from "./layout/AdminLayout.module.css";
 import { format } from "date-fns";
+import { getAuthHeaders } from "../../services/storage";
 
 interface Alert {
   id?: number;
@@ -28,7 +29,8 @@ export default function AlertsPanel({ alerts, onReviewed }: AlertsPanelProps) {
 
     try {
       const res = await fetch(`/api/admin/alerts/${alert.id}/review`, {
-        method: 'PUT'
+        method: 'PUT',
+        headers: { ...getAuthHeaders() }
       });
 
       if (!res.ok) {

@@ -113,7 +113,37 @@ class MindGuardBackendTests(unittest.TestCase):
         self.assertEqual(bad_student.status_code, 422)
 
         bad_journal = self.client.post("/api/journal/1", json={"text": ""})
-        self.assertEqual(bad_journal.status_code, 422)
+        self.assertEqual(bad_journal.status_code, 401)
+
+    def test_auth_and_ownership_boundaries(self):
+        # Unauthenticated private & admin endpoints must return 401
+        self.assertEqual(self.client.get("/api/journal/1").status_code, 401)
+        self.assertEqual(self.client.get("/api/admin/summary").status_code, 401)
+
+        # Sign up a student and obtain bearer token
+        signup_res = self.client.post(
+            "/api/signup",
+            json={
+                "fullname": "Auth Tester",
+                "email": "authtester@lspu.edu.ph",
+                "student_id": "2024-9999",
+                "program": "BSCS",
+                "password": "StrongPassword123",
+            },
+        )
+        self.assertEqual(signup_res.status_code, 200)
+        body = signup_res.json()
+        self.assertIn("access_token", body)
+        uid = body["user"]["id"]
+        headers = {"Authorization": f"Bearer {body['access_token']}"}
+
+        # Own journal access succeeds; empty text still rejected with 422
+        self.assertEqual(self.client.get(f"/api/journal/{uid}", headers=headers).status_code, 200)
+        self.assertEqual(self.client.post(f"/api/journal/{uid}", json={"text": ""}, headers=headers).status_code, 422)
+
+        # Cross-user and admin access must be forbidden (403)
+        self.assertEqual(self.client.get(f"/api/journal/{uid + 1}", headers=headers).status_code, 403)
+        self.assertEqual(self.client.get("/api/admin/summary", headers=headers).status_code, 403)
 
 
 if __name__ == "__main__":

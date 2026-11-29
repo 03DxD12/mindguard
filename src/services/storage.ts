@@ -1,6 +1,7 @@
 const KEYS = {
   USERS: 'mindguard_users_v2',
   SESSION: 'mindguard_session_v2',
+  TOKEN: 'mindguard_token_v2',
   MOODS: 'mindguard_moods_v2',
   CHATS: 'mindguard_chats_v2',
   THEME: 'mindguard_theme_v2',
@@ -31,3 +32,8 @@ export const StorageService = {
 
   KEYS,
 };
+
+export function getAuthHeaders(): Record<string, string> {
+  const token = StorageService.get<string | null>(KEYS.TOKEN, null);
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}

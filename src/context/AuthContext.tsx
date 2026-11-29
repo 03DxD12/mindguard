@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import axios from 'axios';
 import { User, Session } from '../types';
 import { StorageService } from '../services/storage';
 import { EncryptionService } from '../services/encryption';
@@ -37,6 +38,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         const cachedUsers = StorageService.get<User[]>(StorageService.KEYS.USERS, []);
         const foundUser = cachedUsers.find((u) => u.email === session.email);
         if (foundUser) {
+          const savedToken = StorageService.get<string | null>(StorageService.KEYS.TOKEN, null);
+          if (savedToken) {
+            axios.defaults.headers.common['Authorization'] = `Bearer ${savedToken}`;
+          }
           setUser(foundUser);
           const savedKeyJson = sessionStorage.getItem(SESSION_KEY_STORAGE);
           if (savedKeyJson) {
@@ -87,6 +92,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     
     const data = await res.json();
     const raw = data.user;
+    if (data.access_token) {
+      StorageService.set(StorageService.KEYS.TOKEN, data.access_token);
+      axios.defaults.headers.common['Authorization'] = `Bearer ${data.access_token}`;
+    }
 
     // Map backend snake_case fields → frontend camelCase User type
     const foundUser: User = {
@@ -145,6 +154,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     
     const data = await res.json();
     const newUser: User = data.user;
+    if (data.access_token) {
+      StorageService.set(StorageService.KEYS.TOKEN, data.access_token);
+      axios.defaults.headers.common['Authorization'] = `Bearer ${data.access_token}`;
+    }
 
     // Cache to local storage
     const users = StorageService.get<User[]>(StorageService.KEYS.USERS, []);
@@ -170,6 +183,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setUser(null);
     setEncryptionKey(null);
     StorageService.remove(StorageService.KEYS.SESSION);
+    StorageService.remove(StorageService.KEYS.TOKEN);
+    delete axios.defaults.headers.common['Authorization'];
     sessionStorage.removeItem(SESSION_KEY_STORAGE);
   };
 

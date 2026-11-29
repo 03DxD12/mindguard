@@ -1,4 +1,6 @@
 
+import { getAuthHeaders } from './storage';
+
 export interface SavedAffirmation {
   id: number;
   text: string;
@@ -29,7 +31,7 @@ export const AffirmationService = {
   async saveAffirmation(userId: number, text: string): Promise<SavedAffirmation> {
     const res = await fetch(`/api/affirmations/${userId}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify({ text })
     });
     if (!res.ok) throw new Error('Failed to save affirmation');
@@ -37,14 +39,17 @@ export const AffirmationService = {
   },
 
   async getSaved(userId: number): Promise<SavedAffirmation[]> {
-    const res = await fetch(`/api/affirmations/${userId}`);
+    const res = await fetch(`/api/affirmations/${userId}`, {
+      headers: { ...getAuthHeaders() }
+    });
     if (!res.ok) throw new Error('Failed to fetch saved affirmations');
     return res.json();
   },
 
   async deleteSaved(userId: number, id: number): Promise<any> {
     const res = await fetch(`/api/affirmations/${userId}/${id}`, {
-      method: 'DELETE'
+      method: 'DELETE',
+      headers: { ...getAuthHeaders() }
     });
     if (!res.ok) throw new Error('Failed to delete affirmation');
     return res.json();

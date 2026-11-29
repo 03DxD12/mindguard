@@ -12,11 +12,13 @@ Architecture:
                → Mood Analytics / Risk Monitoring / Staff Dashboard
 """
 
-from fastapi import FastAPI, HTTPException, Depends
+from fastapi import FastAPI, HTTPException, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Tuple
 from collections import defaultdict, deque
+import base64
+import hmac
 import re
 import random
 import logging
@@ -24,6 +26,8 @@ import json
 import os
 import datetime
 import hashlib
+import secrets
+import time
 import unicodedata
 import numpy as np
 
@@ -94,10 +98,75 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     except Exception:
         return False
 
+_ENV_AUTH_SECRET = os.getenv("MINGUARD_AUTH_SECRET")
+if not _ENV_AUTH_SECRET:
+    logger.warning("MINGUARD_AUTH_SECRET is not set; using ephemeral per-process secret (set MINGUARD_AUTH_SECRET in production).")
+_AUTH_SECRET = (_ENV_AUTH_SECRET or secrets.token_urlsafe(32)).encode("utf-8")
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+def _b64url_decode(data: str) -> bytes:
+    pad = "=" * (-len(data) % 4)
+    return base64.urlsafe_b64decode(data + pad)
+
+def create_access_token(user_id: int, role: str, email: str, expires_hours: int = 24) -> str:
+    header = _b64url_encode(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode("utf-8"))
+    payload = _b64url_encode(json.dumps({
+        "sub": user_id,
+        "role": role,
+        "email": email,
+        "exp": int(time.time()) + expires_hours * 3600,
+    }, separators=(",", ":")).encode("utf-8"))
+    signing_input = f"{header}.{payload}".encode("ascii")
+    sig = _b64url_encode(hmac.new(_AUTH_SECRET, signing_input, hashlib.sha256).digest())
+    return f"{header}.{payload}.{sig}"
+
+def verify_access_token(token: str) -> Dict:
+    try:
+        header_b64, payload_b64, sig_b64 = token.split(".")
+        signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+        expected_sig = _b64url_encode(hmac.new(_AUTH_SECRET, signing_input, hashlib.sha256).digest())
+        if not hmac.compare_digest(sig_b64, expected_sig):
+            raise ValueError("Invalid token signature")
+        payload = json.loads(_b64url_decode(payload_b64))
+        if int(payload.get("exp", 0)) < int(time.time()):
+            raise ValueError("Token expired")
+        return payload
+    except Exception:
+        raise HTTPException(status_code=401, detail="Invalid or expired authentication token")
+
+def get_current_user(authorization: Optional[str] = Header(None)) -> Dict:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return verify_access_token(authorization[7:].strip())
+
+def require_owner(user_id: int, current_user: Dict) -> None:
+    if int(current_user.get("sub", -1)) != int(user_id):
+        raise HTTPException(status_code=403, detail="Access denied")
+
+def require_staff_or_admin(current_user: Dict = Depends(get_current_user)) -> Dict:
+    role = (current_user.get("role") or "").lower()
+    if role not in ("admin", "staff", "guidance office", "ka-peer yu"):
+        raise HTTPException(status_code=403, detail="Staff or administrator access required")
+    return current_user
+
+def require_admin(current_user: Dict = Depends(get_current_user)) -> Dict:
+    if (current_user.get("role") or "").lower() != "admin":
+        raise HTTPException(status_code=403, detail="Administrator access required")
+    return current_user
+
+ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
+    if origin.strip()
+]
+
 app = FastAPI(title="MindGuard Hybrid AI Chatbot (ML + DL + Semantic)")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -1614,7 +1683,8 @@ async def chat(req: ChatRequest, db: Session = Depends(get_db)):
 MOOD_VALUE_MAP = {"Great": 5, "Good": 4, "Okay": 3, "Down": 2, "Crisis": 1}
 
 @app.post("/api/mood/{user_id}")
-def log_mood(user_id: int, req: MoodLogRequest, db: Session = Depends(get_db)):
+def log_mood(user_id: int, req: MoodLogRequest, db: Session = Depends(get_db), current_user: Dict = Depends(get_current_user)):
+    require_owner(user_id, current_user)
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
@@ -1630,7 +1700,8 @@ def log_mood(user_id: int, req: MoodLogRequest, db: Session = Depends(get_db)):
     return {"status": "success", "id": mood_log.id, "mood": mood_log.mood}
 
 @app.get("/api/mood/{user_id}")
-def get_moods(user_id: int, days: int = 30, db: Session = Depends(get_db)):
+def get_moods(user_id: int, days: int = 30, db: Session = Depends(get_db), current_user: Dict = Depends(get_current_user)):
+    require_owner(user_id, current_user)
     cutoff = datetime.datetime.utcnow() - datetime.timedelta(days=days)
     moods = db.query(models.MoodLog).filter(
         models.MoodLog.user_id == user_id,
@@ -1643,7 +1714,8 @@ def get_moods(user_id: int, days: int = 30, db: Session = Depends(get_db)):
     ]
 
 @app.delete("/api/mood/{user_id}/{mood_id}")
-def delete_mood(user_id: int, mood_id: int, db: Session = Depends(get_db)):
+def delete_mood(user_id: int, mood_id: int, db: Session = Depends(get_db), current_user: Dict = Depends(get_current_user)):
+    require_owner(user_id, current_user)
     mood = db.query(models.MoodLog).filter(
         models.MoodLog.id == mood_id, models.MoodLog.user_id == user_id
     ).first()
@@ -1654,7 +1726,8 @@ def delete_mood(user_id: int, mood_id: int, db: Session = Depends(get_db)):
     return {"status": "success"}
 
 @app.get("/api/mood/{user_id}/analytics")
-def get_mood_analytics_user(user_id: int, days: int = 30, db: Session = Depends(get_db)):
+def get_mood_analytics_user(user_id: int, days: int = 30, db: Session = Depends(get_db), current_user: Dict = Depends(get_current_user)):
+    require_owner(user_id, current_user)
     cutoff = datetime.datetime.utcnow() - datetime.timedelta(days=days)
     moods = db.query(models.MoodLog).filter(
         models.MoodLog.user_id == user_id,
@@ -1725,7 +1798,8 @@ def get_mood_analytics_user(user_id: int, days: int = 30, db: Session = Depends(
 # JOURNAL API (Server-side with AI Analysis)
 # =============================================================================
 @app.post("/api/journal/{user_id}")
-def save_journal_entry(user_id: int, req: JournalEntryRequest, db: Session = Depends(get_db)):
+def save_journal_entry(user_id: int, req: JournalEntryRequest, db: Session = Depends(get_db), current_user: Dict = Depends(get_current_user)):
+    require_owner(user_id, current_user)
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
@@ -1754,7 +1828,8 @@ def save_journal_entry(user_id: int, req: JournalEntryRequest, db: Session = Dep
     }
 
 @app.get("/api/journal/{user_id}")
-def get_journal_entries(user_id: int, limit: int = 50, db: Session = Depends(get_db)):
+def get_journal_entries(user_id: int, limit: int = 50, db: Session = Depends(get_db), current_user: Dict = Depends(get_current_user)):
+    require_owner(user_id, current_user)
     entries = db.query(models.JournalEntry).filter(
         models.JournalEntry.user_id == user_id
     ).order_by(models.JournalEntry.timestamp.desc()).limit(limit).all()
@@ -1771,7 +1846,8 @@ def get_journal_entries(user_id: int, limit: int = 50, db: Session = Depends(get
     ]
 
 @app.delete("/api/journal/{user_id}/{entry_id}")
-def delete_journal_entry(user_id: int, entry_id: int, db: Session = Depends(get_db)):
+def delete_journal_entry(user_id: int, entry_id: int, db: Session = Depends(get_db), current_user: Dict = Depends(get_current_user)):
+    require_owner(user_id, current_user)
     entry = db.query(models.JournalEntry).filter(
         models.JournalEntry.id == entry_id, models.JournalEntry.user_id == user_id
     ).first()
@@ -1782,7 +1858,8 @@ def delete_journal_entry(user_id: int, entry_id: int, db: Session = Depends(get_
     return {"status": "success"}
 
 @app.get("/api/journal/{user_id}/reflection")
-def get_weekly_reflection(user_id: int, db: Session = Depends(get_db)):
+def get_weekly_reflection(user_id: int, db: Session = Depends(get_db), current_user: Dict = Depends(get_current_user)):
+    require_owner(user_id, current_user)
     """AI-generated weekly reflection based on journal entries."""
     cutoff = datetime.datetime.utcnow() - datetime.timedelta(days=7)
     entries = db.query(models.JournalEntry).filter(
@@ -1977,7 +2054,7 @@ def get_daily_affirmation_by_user(user_id: int, db: Session = Depends(get_db)):
 # ADMIN DASHBOARD ENDPOINTS (SQLITE BACKED)
 # =============================================================================
 @app.get("/api/admin/students")
-def get_admin_students(db: Session = Depends(get_db)):
+def get_admin_students(db: Session = Depends(get_db), current_user: Dict = Depends(require_staff_or_admin)):
     sessions = db.query(models.ChatSession).order_by(models.ChatSession.last_updated.desc()).all()
     return [
         {
@@ -1999,7 +2076,8 @@ def get_admin_students(db: Session = Depends(get_db)):
 
 # ── PROFILE / PASSWORD MANAGEMENT ──────────────────────────────────────────
 @app.put("/api/profile/{user_id}")
-def update_profile(user_id: int, req: UpdateProfileRequest, db: Session = Depends(get_db)):
+def update_profile(user_id: int, req: UpdateProfileRequest, db: Session = Depends(get_db), current_user: Dict = Depends(get_current_user)):
+    require_owner(user_id, current_user)
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
@@ -2027,7 +2105,8 @@ def login(req: LoginRequest, db: Session = Depends(get_db)):
         "is_primary_admin": user.is_primary_admin,
         "trusted_contacts": json.loads(user.trusted_contacts) if user.trusted_contacts else []
     }
-    return {"status": "success", "message": f"Welcome back, {user.email}", "user": user_payload}
+    token = create_access_token(user.id, user.role, user.email)
+    return {"status": "success", "message": f"Welcome back, {user.email}", "user": user_payload, "access_token": token}
 
 @app.post("/api/signup")
 def signup(req: CreateStudentRequest, db: Session = Depends(get_db)):
@@ -2054,10 +2133,12 @@ def signup(req: CreateStudentRequest, db: Session = Depends(get_db)):
         "is_primary_admin": new_user.is_primary_admin,
         "trusted_contacts": []
     }
-    return {"status": "success", "message": "Sign up successful", "user": user_payload}
+    token = create_access_token(new_user.id, new_user.role, new_user.email)
+    return {"status": "success", "message": "Sign up successful", "user": user_payload, "access_token": token}
 
 @app.put("/api/profile/password/{user_id}")
-def update_password(user_id: int, req: UpdatePasswordRequest, db: Session = Depends(get_db)):
+def update_password(user_id: int, req: UpdatePasswordRequest, db: Session = Depends(get_db), current_user: Dict = Depends(get_current_user)):
+    require_owner(user_id, current_user)
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
@@ -2070,7 +2151,7 @@ def update_password(user_id: int, req: UpdatePasswordRequest, db: Session = Depe
 
 # ── ADMIN CRUD: MANAGE STUDENTS ───────────────────────────────────────────
 @app.post("/api/admin/students")
-def create_student(req: CreateStudentRequest, db: Session = Depends(get_db)):
+def create_student(req: CreateStudentRequest, db: Session = Depends(get_db), current_user: Dict = Depends(require_staff_or_admin)):
     if db.query(models.User).filter(models.User.email == req.email).first():
         raise HTTPException(status_code=400, detail="Email already registered")
     new_student = models.User(
@@ -2086,7 +2167,7 @@ def create_student(req: CreateStudentRequest, db: Session = Depends(get_db)):
     return {"status": "success", "message": "Student created successfully"}
 
 @app.put("/api/admin/students/{user_id}")
-def update_student(user_id: int, req: UpdateStudentRequest, db: Session = Depends(get_db)):
+def update_student(user_id: int, req: UpdateStudentRequest, db: Session = Depends(get_db), current_user: Dict = Depends(require_staff_or_admin)):
     student = db.query(models.User).filter(models.User.id == user_id, models.User.role == "student").first()
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
@@ -2097,7 +2178,7 @@ def update_student(user_id: int, req: UpdateStudentRequest, db: Session = Depend
     return {"status": "success", "message": "Student updated successfully"}
 
 @app.delete("/api/admin/students/{user_id}")
-def delete_student(user_id: int, db: Session = Depends(get_db)):
+def delete_student(user_id: int, db: Session = Depends(get_db), current_user: Dict = Depends(require_staff_or_admin)):
     student = db.query(models.User).filter(models.User.id == user_id, models.User.role == "student").first()
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
@@ -2108,7 +2189,7 @@ def delete_student(user_id: int, db: Session = Depends(get_db)):
 
 # ── ADMIN CRUD: MANAGE ADMINS ─────────────────────────────────────────────
 @app.get("/api/admin/admins")
-def get_admins(db: Session = Depends(get_db)):
+def get_admins(db: Session = Depends(get_db), current_user: Dict = Depends(require_admin)):
     admins = db.query(models.User).filter(models.User.role == "admin").all()
     return [
         {
@@ -2122,7 +2203,7 @@ def get_admins(db: Session = Depends(get_db)):
     ]
 
 @app.post("/api/admin/admins")
-def create_admin(req: CreateAdminRequest, requester_email: str, db: Session = Depends(get_db)):
+def create_admin(req: CreateAdminRequest, requester_email: str, db: Session = Depends(get_db), current_user: Dict = Depends(require_admin)):
     requester = db.query(models.User).filter(models.User.email == requester_email).first()
     if not requester or not requester.is_primary_admin:
         raise HTTPException(status_code=403, detail="Only the Primary Admin can create new administrators.")
@@ -2147,7 +2228,7 @@ def create_admin(req: CreateAdminRequest, requester_email: str, db: Session = De
     return {"status": "success", "message": f"Admin {req.email} successfully created."}
 
 @app.put("/api/admin/admins/{user_id}")
-def update_admin(user_id: int, req: UpdateAdminRequest, requester_email: str, db: Session = Depends(get_db)):
+def update_admin(user_id: int, req: UpdateAdminRequest, requester_email: str, db: Session = Depends(get_db), current_user: Dict = Depends(require_admin)):
     requester = db.query(models.User).filter(models.User.email == requester_email).first()
     if not requester or not requester.is_primary_admin:
         raise HTTPException(status_code=403, detail="Only the Primary Admin can edit other administrators.")
@@ -2161,7 +2242,7 @@ def update_admin(user_id: int, req: UpdateAdminRequest, requester_email: str, db
     return {"status": "success"}
 
 @app.delete("/api/admin/admins/{user_id}")
-def delete_admin(user_id: int, requester_email: str, db: Session = Depends(get_db)):
+def delete_admin(user_id: int, requester_email: str, db: Session = Depends(get_db), current_user: Dict = Depends(require_admin)):
     requester = db.query(models.User).filter(models.User.email == requester_email).first()
     if not requester or not requester.is_primary_admin:
         raise HTTPException(status_code=403, detail="Only the Primary Admin can delete administrators.")
@@ -2183,7 +2264,7 @@ def delete_admin(user_id: int, requester_email: str, db: Session = Depends(get_d
 
 # ── DASHBOARD ANALYTICS ──────────────────────────────────────────────────
 @app.get("/api/admin/summary")
-def get_admin_summary(db: Session = Depends(get_db)):
+def get_admin_summary(db: Session = Depends(get_db), current_user: Dict = Depends(require_staff_or_admin)):
     active = db.query(models.ChatSession).count()
     today_start = datetime.datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
     today_convos = db.query(models.MessageLog).filter(models.MessageLog.timestamp >= today_start).count()
@@ -2197,7 +2278,7 @@ def get_admin_summary(db: Session = Depends(get_db)):
     }
 
 @app.get("/api/admin/mood-analytics")
-def get_mood_analytics(start_date: Optional[str] = None, end_date: Optional[str] = None, db: Session = Depends(get_db)):
+def get_mood_analytics(start_date: Optional[str] = None, end_date: Optional[str] = None, db: Session = Depends(get_db), current_user: Dict = Depends(require_staff_or_admin)):
     sessions = db.query(models.ChatSession).all()
     moods = {"Happy": 0, "Okay": 0, "Stressed": 0, "Sad": 0, "Crisis": 0, "Anxious": 0, "Angry": 0, "Insecure": 0}
     for s in sessions:
@@ -2211,7 +2292,7 @@ def get_mood_analytics(start_date: Optional[str] = None, end_date: Optional[str]
     return moods
 
 @app.get("/api/admin/risk-analytics")
-def get_risk_analytics(db: Session = Depends(get_db)):
+def get_risk_analytics(db: Session = Depends(get_db), current_user: Dict = Depends(require_staff_or_admin)):
     sessions = db.query(models.ChatSession).all()
     risks = {"level_0": 0, "level_1": 0, "level_2": 0, "level_3": 0}
     for s in sessions:
@@ -2221,7 +2302,7 @@ def get_risk_analytics(db: Session = Depends(get_db)):
     return risks
 
 @app.get("/api/admin/risk-trends")
-def get_risk_trends(days: int = 14, db: Session = Depends(get_db)):
+def get_risk_trends(days: int = 14, db: Session = Depends(get_db), current_user: Dict = Depends(require_staff_or_admin)):
     """Time-series risk data for charts."""
     cutoff = datetime.datetime.utcnow() - datetime.timedelta(days=days)
     alerts = db.query(models.AlertLog).filter(
@@ -2238,7 +2319,7 @@ def get_risk_trends(days: int = 14, db: Session = Depends(get_db)):
     return [{"date": d, **counts} for d, counts in sorted(daily_risks.items())]
 
 @app.get("/api/admin/alerts")
-def get_admin_alerts(db: Session = Depends(get_db)):
+def get_admin_alerts(db: Session = Depends(get_db), current_user: Dict = Depends(require_staff_or_admin)):
     alerts = db.query(models.AlertLog).order_by(models.AlertLog.timestamp.desc()).all()
     return [
         {
@@ -2254,7 +2335,7 @@ def get_admin_alerts(db: Session = Depends(get_db)):
     ]
 
 @app.put("/api/admin/alerts/{alert_id}/review")
-def review_alert(alert_id: int, db: Session = Depends(get_db)):
+def review_alert(alert_id: int, db: Session = Depends(get_db), current_user: Dict = Depends(require_staff_or_admin)):
     alert = db.query(models.AlertLog).filter(models.AlertLog.id == alert_id).first()
     if not alert:
         raise HTTPException(status_code=404, detail="Alert not found")
@@ -2263,7 +2344,7 @@ def review_alert(alert_id: int, db: Session = Depends(get_db)):
     return {"status": "success"}
 
 @app.get("/api/admin/behavioral-clusters")
-def get_behavioral_clusters(db: Session = Depends(get_db)):
+def get_behavioral_clusters(db: Session = Depends(get_db), current_user: Dict = Depends(require_staff_or_admin)):
     """Return unsupervised clustering insights for staff dashboard."""
     sessions = db.query(models.ChatSession).all()
     if not sessions:
@@ -2286,7 +2367,7 @@ def get_behavioral_clusters(db: Session = Depends(get_db)):
 
 # ── STAFF MANAGEMENT ─────────────────────────────────────────────────────
 @app.get("/api/admin/staff")
-def get_staff(db: Session = Depends(get_db)):
+def get_staff(db: Session = Depends(get_db), current_user: Dict = Depends(require_admin)):
     staff = db.query(models.User).filter(models.User.role == "staff").all()
     return [
         {
@@ -2300,7 +2381,7 @@ def get_staff(db: Session = Depends(get_db)):
     ]
 
 @app.post("/api/admin/staff")
-def create_staff(req: CreateStaffRequest, requester_email: str, db: Session = Depends(get_db)):
+def create_staff(req: CreateStaffRequest, requester_email: str, db: Session = Depends(get_db), current_user: Dict = Depends(require_admin)):
     requester = db.query(models.User).filter(models.User.email == requester_email).first()
     if not requester or requester.role != "admin":
         raise HTTPException(status_code=403, detail="Only admins can create staff accounts.")
@@ -2325,7 +2406,7 @@ def create_staff(req: CreateStaffRequest, requester_email: str, db: Session = De
     return {"status": "success", "message": f"Staff {req.email} created successfully."}
 
 @app.put("/api/admin/staff/{user_id}")
-def update_staff(user_id: int, req: UpdateStaffRequest, requester_email: str, db: Session = Depends(get_db)):
+def update_staff(user_id: int, req: UpdateStaffRequest, requester_email: str, db: Session = Depends(get_db), current_user: Dict = Depends(require_admin)):
     requester = db.query(models.User).filter(models.User.email == requester_email).first()
     if not requester or requester.role != "admin":
         raise HTTPException(status_code=403, detail="Only admins can edit staff accounts.")
@@ -2345,7 +2426,7 @@ def update_staff(user_id: int, req: UpdateStaffRequest, requester_email: str, db
     return {"status": "success"}
 
 @app.delete("/api/admin/staff/{user_id}")
-def delete_staff(user_id: int, requester_email: str, db: Session = Depends(get_db)):
+def delete_staff(user_id: int, requester_email: str, db: Session = Depends(get_db), current_user: Dict = Depends(require_admin)):
     requester = db.query(models.User).filter(models.User.email == requester_email).first()
     if not requester or requester.role != "admin":
         raise HTTPException(status_code=403, detail="Only admins can delete staff accounts.")
@@ -2365,14 +2446,16 @@ def delete_staff(user_id: int, requester_email: str, db: Session = Depends(get_d
 
 # ── SAVED AFFIRMATIONS ──────────────────────────────────────────────────
 @app.get("/api/affirmations/{user_id}")
-def get_saved_affirmations(user_id: int, db: Session = Depends(get_db)):
+def get_saved_affirmations(user_id: int, db: Session = Depends(get_db), current_user: Dict = Depends(get_current_user)):
+    require_owner(user_id, current_user)
     affirmations = db.query(models.SavedAffirmation).filter(
         models.SavedAffirmation.user_id == user_id
     ).order_by(models.SavedAffirmation.created_at.desc()).all()
     return [{"id": a.id, "text": a.text, "created_at": a.created_at.isoformat()} for a in affirmations]
 
 @app.post("/api/affirmations/{user_id}")
-def save_affirmation(user_id: int, req: SaveAffirmationRequest, db: Session = Depends(get_db)):
+def save_affirmation(user_id: int, req: SaveAffirmationRequest, db: Session = Depends(get_db), current_user: Dict = Depends(get_current_user)):
+    require_owner(user_id, current_user)
     existing = db.query(models.SavedAffirmation).filter(
         models.SavedAffirmation.user_id == user_id,
         models.SavedAffirmation.text == req.text
@@ -2386,7 +2469,8 @@ def save_affirmation(user_id: int, req: SaveAffirmationRequest, db: Session = De
     return {"status": "success", "id": new_aff.id}
 
 @app.delete("/api/affirmations/{user_id}/{affirmation_id}")
-def delete_saved_affirmation(user_id: int, affirmation_id: int, db: Session = Depends(get_db)):
+def delete_saved_affirmation(user_id: int, affirmation_id: int, db: Session = Depends(get_db), current_user: Dict = Depends(get_current_user)):
+    require_owner(user_id, current_user)
     aff = db.query(models.SavedAffirmation).filter(
         models.SavedAffirmation.id == affirmation_id,
         models.SavedAffirmation.user_id == user_id
@@ -2398,7 +2482,8 @@ def delete_saved_affirmation(user_id: int, affirmation_id: int, db: Session = De
     return {"status": "success"}
 
 @app.get("/api/affirmations/{user_id}/search")
-def search_saved_affirmations(user_id: int, q: str = "", db: Session = Depends(get_db)):
+def search_saved_affirmations(user_id: int, q: str = "", db: Session = Depends(get_db), current_user: Dict = Depends(get_current_user)):
+    require_owner(user_id, current_user)
     """Search saved affirmations by text."""
     query = db.query(models.SavedAffirmation).filter(
         models.SavedAffirmation.user_id == user_id
@@ -2411,7 +2496,7 @@ def search_saved_affirmations(user_id: int, q: str = "", db: Session = Depends(g
 
 # ── SYSTEM AUDIT LOGS ──────────────────────────────────────────────────
 @app.get("/api/admin/system-logs")
-def get_system_logs(db: Session = Depends(get_db)):
+def get_system_logs(db: Session = Depends(get_db), current_user: Dict = Depends(require_staff_or_admin)):
     logs = db.query(models.AdminAuditLog).order_by(models.AdminAuditLog.timestamp.desc()).limit(200).all()
     return [
         {

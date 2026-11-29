@@ -1,4 +1,6 @@
 
+import { getAuthHeaders } from './storage';
+
 export interface MoodLog {
   id: number;
   mood: string;
@@ -21,7 +23,7 @@ export const WellnessService = {
     const moods: Record<string, number> = { 'Great': 5, 'Good': 4, 'Okay': 3, 'Down': 2, 'Crisis': 1 };
     const res = await fetch(`/api/mood/${userId}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify({ 
         mood, 
         value: moods[mood] || 3,
@@ -33,21 +35,26 @@ export const WellnessService = {
   },
 
   async getMoods(userId: number, days: number = 30): Promise<MoodLog[]> {
-    const res = await fetch(`/api/mood/${userId}?days=${days}`);
+    const res = await fetch(`/api/mood/${userId}?days=${days}`, {
+      headers: { ...getAuthHeaders() }
+    });
     if (!res.ok) throw new Error('Failed to fetch moods');
     return res.json();
   },
 
   async deleteMood(userId: number, moodId: number): Promise<any> {
     const res = await fetch(`/api/mood/${userId}/${moodId}`, {
-      method: 'DELETE'
+      method: 'DELETE',
+      headers: { ...getAuthHeaders() }
     });
     if (!res.ok) throw new Error('Failed to delete mood');
     return res.json();
   },
 
   async getAnalytics(userId: number, days: number = 30): Promise<MoodAnalytics> {
-    const res = await fetch(`/api/mood/${userId}/analytics?days=${days}`);
+    const res = await fetch(`/api/mood/${userId}/analytics?days=${days}`, {
+      headers: { ...getAuthHeaders() }
+    });
     if (!res.ok) throw new Error('Failed to fetch analytics');
     return res.json();
   }
