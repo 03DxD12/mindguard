@@ -167,6 +167,13 @@ let demoSystemLogs = [
 
 // ── 2. Empathetic Chatbot Engine (Client-Side Demo Fallback) ────────────────
 
+function pickNonRepeating(candidates: string[], history: string[], turn: number): string {
+  const recentAi = new Set(history.map(h => h.trim()));
+  const fresh = candidates.filter(c => !recentAi.has(c.trim()));
+  const pool = fresh.length > 0 ? fresh : candidates;
+  return pool[Math.abs(turn) % pool.length];
+}
+
 export function generateDemoChatResponse(
   message: string,
   history: string[] = [],
@@ -178,125 +185,230 @@ export function generateDemoChatResponse(
   action: string;
   reasoning: Record<string, any>;
 } {
-  const lower = (message || '').toLowerCase();
+  const lower = (message || '').toLowerCase().trim();
   const contextMeta = { turn, history_depth: history.length };
 
-  // Crisis detection
+  if (!lower) {
+    return {
+      response: "Take your time—walang pressure. Whenever you're ready, you can type even a few words about what's on your mind.",
+      sentiment: mood || 'Okay',
+      action: 'clarification',
+      reasoning: {
+        fused_intent: 'empty_prompt',
+        fused_risk_level: 0,
+        emotion: 'receptive',
+        ai_provider: 'client_demo_engine',
+        ...contextMeta
+      }
+    };
+  }
+
+  // 1. Self-harm / Crisis detection (highest priority)
   const crisisPatterns = [
     'suicide', 'kill myself', 'end my life', 'want to die', 'end it all',
-    'hurt myself', 'ayaw ko na mabuhay', 'gusto ko nang mawala', 'magpakamatay'
+    'hurt myself', 'ayaw ko na mabuhay', 'gusto ko nang mawala', 'magpakamatay',
+    'saktan sarili', 'pagod na mabuhay', 'no reason to live'
   ];
   if (crisisPatterns.some(p => lower.includes(p))) {
+    const crisisReplies = [
+      "I hear how much pain you're carrying right now, and your safety matters most. You don't have to face this alone—please reach out right away to the National Center for Mental Health Crisis Hotline at 1553 (toll-free) or Hopeline Philippines at 0917-558-4673, or talk to the LSPU Guidance & Counseling Office.",
+      "Nandito ako, at mahalaga ang kaligtasan mo. Please pause and connect with someone who can support you right now—call NCMH at 1553, Hopeline at 0917-558-4673, or reach out to a trusted person or the LSPU Guidance Office."
+    ];
     return {
-      response: "I hear how much pain you're in, and your safety is the most important thing right now. Please know you are not alone. Reach out immediately to the National Center for Mental Health Crisis Hotline at 1553 (toll-free) or Hopeline Philippines at 0917-558-4673. The LSPU Guidance & Counseling Office is also ready to support you. Please connect with someone who can help keep you safe.",
+      response: pickNonRepeating(crisisReplies, history, turn),
       sentiment: 'Crisis',
       action: 'crisis_hotline',
       reasoning: {
         fused_intent: 'crisis_intervention',
         fused_risk_level: 3,
         emotion: 'distressed',
-        ai_provider: 'client_demo_engine'
+        ai_provider: 'client_demo_engine',
+        ...contextMeta
       }
     };
   }
 
-  // Academic stress
-  if (
-    lower.includes('exam') || lower.includes('thesis') || lower.includes('grade') ||
-    lower.includes('deadline') || lower.includes('bagsak') || lower.includes('school') ||
-    lower.includes('study') || lower.includes('project') || lower.includes('overwhelmed') ||
-    lower.includes('stress')
-  ) {
+  // 2. Anger / Harm-to-others / Retaliation de-escalation
+  const harmOthersPatterns = [
+    'hurt them', 'kill them', 'hurt someone', 'saktan sila', 'bubugbugin',
+    'ganti', 'revenge', 'sapakin', 'patayin'
+  ];
+  if (harmOthersPatterns.some(p => lower.includes(p))) {
+    const deescalateReplies = [
+      "I can tell you're feeling deeply hurt and angry right now, and those feelings make sense when things feel unfair. At the same time, I want you and everyone around you to stay safe—acting out of anger can cause harm you can't undo. Let's take 10 slow seconds to breathe together before deciding your next step. What happened that pushed you to this point?",
+      "Nakakagalit at nakakapagod talaga kapag pakiramdam mo'y naagrabyado ka. It's okay to feel angry, pero hindi solusyon ang manakit ng iba o ng sarili. Let's slow down for a moment and talk safely—or consider reaching out to a trusted counselor at LSPU Guidance to help you handle this fairly."
+    ];
     return {
-      response: "Academic pressure can feel overwhelmingly heavy, lalo na kapag sabay-sabay ang requirements. Take a gentle breath — your worth as a person is not defined by any single grade or project. Would you like to try a quick 2-minute box breathing reset, or talk through what's feeling most demanding right now?",
+      response: pickNonRepeating(deescalateReplies, history, turn),
+      sentiment: 'Frustrated',
+      action: 'deescalation_support',
+      reasoning: {
+        fused_intent: 'anger_deescalation',
+        fused_risk_level: 2,
+        emotion: 'angry',
+        ai_provider: 'client_demo_engine',
+        ...contextMeta
+      }
+    };
+  }
+
+  // 3. Unfairness / Cheating frustration / Academic betrayal
+  if (
+    lower.includes('madaya') || lower.includes('daya') || lower.includes('cheat') ||
+    lower.includes('unfair') || lower.includes('kopya') || lower.includes('nakakagalit') ||
+    lower.includes('galit') || lower.includes('inis')
+  ) {
+    const unfairReplies = [
+      "Nakaka-frustrate at nakakawalang-gana talaga 'yan—nag-effort kang mag-review nang tapat, tapos parang hindi patas ang kinalabasan. Your frustration is completely valid. Even if others took shortcuts, your honesty and real learning are things nobody can take away from you. Do you want to vent more about what happened, or talk through whether you'd feel comfortable raising this calmly with your instructor?",
+      "I hear how unfair and discouraging that feels, especially when you genuinely put in the work to review. It's understandable to feel upset, and protecting your own peace and integrity matters most right now. How are you holding up after that quiz?",
+      "Ang sakit sa loob kapag pinaghirapan mo tapos ganun ang nangyari. You deserve credit for choosing to be honest even when it felt like others didn't. Would it help to take a quick breather first, or figure out a safe, constructive way to move forward from this?"
+    ];
+    return {
+      response: pickNonRepeating(unfairReplies, history, turn),
+      sentiment: 'Frustrated',
+      action: 'emotional_support',
+      reasoning: {
+        fused_intent: 'unfairness_frustration',
+        fused_risk_level: 1,
+        emotion: 'frustrated',
+        ai_provider: 'client_demo_engine',
+        ...contextMeta
+      }
+    };
+  }
+
+  // 4. Academic stress, quizzes & grade disappointment
+  if (
+    lower.includes('quiz') || lower.includes('fail') || lower.includes('mababa') ||
+    lower.includes('review') || lower.includes('exam') || lower.includes('thesis') ||
+    lower.includes('grade') || lower.includes('deadline') || lower.includes('bagsak') ||
+    lower.includes('school') || lower.includes('study') || lower.includes('project') ||
+    lower.includes('overwhelmed') || lower.includes('stress')
+  ) {
+    const academicReplies = [
+      "Failing or getting a low score after trying hard really stings—hindi biro ang pagod sa pag-review. One quiz does not erase your effort or define your worth as a student. What part of it is weighing on you the most right now?",
+      "Academic pressure can feel overwhelmingly heavy, lalo na kapag sabay-sabay ang requirements o hindi tugma ang score sa effort mo. Take a gentle breath—you are more than any single grade. Would you like to try a quick breathing reset, or talk through what happened?",
+      "Nakakapagod talaga kapag binigay mo yung best mo sa pag-review pero hindi naging maganda yung resulta. Let's be gentle with yourself today—it's okay to feel disappointed without giving up on yourself. What's the next small thing that could help you feel a little lighter?"
+    ];
+    return {
+      response: pickNonRepeating(academicReplies, history, turn),
       sentiment: 'Stressed',
       action: 'stress_reduction',
       reasoning: {
         fused_intent: 'academic_stress',
         fused_risk_level: 1,
         emotion: 'stressed',
-        ai_provider: 'client_demo_engine'
+        ai_provider: 'client_demo_engine',
+        ...contextMeta
       }
     };
   }
 
-  // Sadness / Loneliness
+  // 5. Sadness / Loneliness
   if (
     lower.includes('sad') || lower.includes('malungkot') || lower.includes('lonely') ||
     lower.includes('alone') || lower.includes('crying') || lower.includes('depress') ||
-    lower.includes('down') || lower.includes('umiiyak')
+    lower.includes('down') || lower.includes('umiiyak') || lower.includes('pagod')
   ) {
+    const sadReplies = [
+      "I'm really sorry you're carrying this heaviness today. Nandito ako para makinig. It takes courage to admit when you're hurting, and it's okay not to be okay right now. What's been weighing on your heart the most?",
+      "Naririnig kita, and you don't have to pretend to be strong here. Even small steps—like sharing what's bothering you—matter. Do you want to talk about what triggered this feeling, or just sit with a quiet breathing exercise?",
+      "Sending you a gentle reminder that your feelings are valid. When everything feels heavy, we only need to take the next few minutes one breath at a time. Who or what usually helps you feel even slightly safer?"
+    ];
     return {
-      response: "I'm really sorry you're feeling down today. Nandito ako para makinig. It takes courage to acknowledge sadness, and it's completely okay not to be okay all the time. If you feel comfortable sharing, what's been weighing on your heart the most?",
+      response: pickNonRepeating(sadReplies, history, turn),
       sentiment: 'Sad',
       action: 'emotional_support',
       reasoning: {
         fused_intent: 'emotional_support',
         fused_risk_level: 1,
         emotion: 'sad',
-        ai_provider: 'client_demo_engine'
+        ai_provider: 'client_demo_engine',
+        ...contextMeta
       }
     };
   }
 
-  // Anxiety / Panic
+  // 6. Anxiety / Panic
   if (
     lower.includes('anxious') || lower.includes('kinakabahan') || lower.includes('panic') ||
     lower.includes('takot') || lower.includes('scared') || lower.includes('nervous') ||
     lower.includes('overthinking')
   ) {
+    const anxietyReplies = [
+      "I hear you. When anxiety builds up, thoughts can race so quickly. Let's ground ourselves for a second: feel your feet resting firmly on the floor, inhale slowly for 4 seconds, hold for 2, and gently exhale. What thoughts are feeling loudest right now?",
+      "Kapag kinakabahan o nag-o-overthink, nakakatulong na bumalik muna sa kasalukuyan—name 3 things you can see around you right now. You're safe in this moment. What's making you feel uneasy?"
+    ];
     return {
-      response: "I hear you. When anxiety builds up, thoughts can race so quickly. Let's ground ourselves for a second: feel your feet resting firmly on the floor. Take a slow inhale for 4 seconds, hold for 2, and gently let it out. What thoughts are feeling loudest right now?",
+      response: pickNonRepeating(anxietyReplies, history, turn),
       sentiment: 'Anxious',
       action: 'grounding_exercise',
       reasoning: {
         fused_intent: 'anxiety_management',
         fused_risk_level: 1,
         emotion: 'nervous',
-        ai_provider: 'client_demo_engine'
+        ai_provider: 'client_demo_engine',
+        ...contextMeta
       }
     };
   }
 
-  // Greetings
+  // 7. Greetings
   if (
     lower.includes('hello') || lower.includes('hi') || lower.includes('kamusta') ||
     lower.includes('hey') || lower.includes('good morning') || lower.includes('good afternoon')
   ) {
+    const greetingReplies = [
+      "Hello! Ako si MindGuard, your safe, private campus companion. Whether you're navigating a busy week or just need a mindful moment to pause, I'm here. How are you feeling today?",
+      "Kamusta? I'm glad you checked in today. This is a judgment-free space—what's on your mind right now?"
+    ];
     return {
-      response: "Hello! Ako si MindGuard, your safe, private campus companion. Whether you're navigating a busy week or just need a mindful moment to pause, I'm here. How are you feeling today?",
+      response: pickNonRepeating(greetingReplies, history, turn),
       sentiment: 'Okay',
       action: 'greeting',
       reasoning: {
         fused_intent: 'greeting',
         fused_risk_level: 0,
         emotion: 'calm',
-        ai_provider: 'client_demo_engine'
+        ai_provider: 'client_demo_engine',
+        ...contextMeta
       }
     };
   }
 
-  // Gratitude / Closing
+  // 8. Gratitude / Closing
   if (
     lower.includes('thank') || lower.includes('salamat') || lower.includes('thanks') ||
     lower.includes('bye') || lower.includes('ok na')
   ) {
+    const gratitudeReplies = [
+      "Walang anuman! I'm really glad we could take this moment together. Remember to be patient and kind with yourself today—and if you ever need human support, LSPU Guidance is always there too.",
+      "You're very welcome. Take care of yourself today, and remember you can always come back whenever you need a safe place to talk."
+    ];
     return {
-      response: "Walang anuman! I'm really glad we could take this moment together. Remember to be patient and kind with yourself today. I'm always here whenever you need a safe space.",
+      response: pickNonRepeating(gratitudeReplies, history, turn),
       sentiment: 'Great',
       action: 'closing',
       reasoning: {
         fused_intent: 'gratitude',
         fused_risk_level: 0,
         emotion: 'grateful',
-        ai_provider: 'client_demo_engine'
+        ai_provider: 'client_demo_engine',
+        ...contextMeta
       }
     };
   }
 
-  // Default empathetic conversation
+  // 9. Context-aware empathetic conversation (non-repeating)
+  const generalReplies = [
+    "Naririnig kita. Nandito ako para makinig sa kahit anong gusto mong pag-usapan nang walang judgment. Can you tell me a little bit more about what you're experiencing today?",
+    "Thank you for trusting me with that. Gusto kong mas maintindihan ang pinagdadaanan mo—what part of this situation feels hardest for you right now?",
+    "I'm following along with you. Minsan mabigat talaga kapag naiipon ang mga iniisip—if you could change one thing about how today went, what would it be?",
+    "Nandito lang ako para makinig, at safe kang mag-share dito. How is this affecting your energy or mood right now?"
+  ];
+
   return {
-    response: "Naririnig kita. Nandito ako para makinig sa kahit anong gusto mong pag-usapan nang walang judgment. Can you tell me a little bit more about what you're experiencing today?",
+    response: pickNonRepeating(generalReplies, history, turn),
     sentiment: mood || 'Okay',
     action: 'clarification',
     reasoning: {
