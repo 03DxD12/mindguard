@@ -149,3 +149,13 @@ class AIDecisionLog(Base):
     final_risk_level = Column(Integer, nullable=True)
     action_taken = Column(String(255), nullable=True)
     timestamp = Column(DateTime, default=datetime.utcnow)
+
+
+class RevokedToken(Base):
+    """Server-side JWT revocation list for logout and session invalidation."""
+    __tablename__ = "revoked_tokens"
+
+    id = Column(Integer, primary_key=True, index=True)
+    jti = Column(String(64), unique=True, index=True, nullable=False)
+    expires_at = Column(Integer, nullable=False)
+    revoked_at = Column(DateTime, default=datetime.utcnow)

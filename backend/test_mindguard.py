@@ -91,7 +91,27 @@ class MindGuardBackendTests(unittest.TestCase):
         self.assertEqual(res1.status_code, 200)
         self.assertIn("affirmation", res1.json())
 
-        res2 = self.client.get("/api/affirmations/daily/1")
+        # Unauthenticated user-specific alias must return 401
+        self.assertEqual(self.client.get("/api/affirmations/daily/1").status_code, 401)
+
+        # Authenticated user receives their mood-aware daily affirmation
+        signup_res = self.client.post(
+            "/api/signup",
+            json={
+                "fullname": "Affirmation User",
+                "email": "affirm@lspu.edu.ph",
+                "student_id": "2024-7777",
+                "program": "BSCS",
+                "password": "StrongPassword123",
+            },
+        )
+        self.assertEqual(signup_res.status_code, 200)
+        token = signup_res.json()["access_token"]
+        uid = signup_res.json()["user"]["id"]
+        res2 = self.client.get(
+            f"/api/affirmations/daily/{uid}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
         self.assertEqual(res2.status_code, 200)
         self.assertEqual(res2.json()["affirmation"], res1.json()["affirmation"])
 
@@ -144,6 +164,54 @@ class MindGuardBackendTests(unittest.TestCase):
         # Cross-user and admin access must be forbidden (403)
         self.assertEqual(self.client.get(f"/api/journal/{uid + 1}", headers=headers).status_code, 403)
         self.assertEqual(self.client.get("/api/admin/summary", headers=headers).status_code, 403)
+        self.assertEqual(self.client.get(f"/api/affirmations/daily/{uid + 1}", headers=headers).status_code, 403)
+        self.assertEqual(self.client.get("/api/ai/decisions/test-low-1", headers=headers).status_code, 403)
+
+    def test_anti_cloning_origin_headers_and_revocation(self):
+        # Test D: Unauthorized Origin rejected with 403
+        bad_origin = self.client.get(
+            "/api/affirmation/daily",
+            headers={"Origin": "https://evil-clone.example"},
+        )
+        self.assertEqual(bad_origin.status_code, 403)
+
+        # Authorized Origin succeeds and returns security headers (Test G)
+        ok_origin = self.client.get(
+            "/api/affirmation/daily",
+            headers={"Origin": "http://localhost:5173"},
+        )
+        self.assertEqual(ok_origin.status_code, 200)
+        self.assertEqual(ok_origin.headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(ok_origin.headers.get("x-frame-options"), "DENY")
+        self.assertEqual(ok_origin.headers.get("cache-control"), "no-store")
+
+        # Test G: Production file & docs exposure disabled by default
+        self.assertEqual(self.client.get("/.env").status_code, 404)
+        self.assertEqual(self.client.get("/docs").status_code, 404)
+
+        # Test E/F: Server-side logout revokes token immediately
+        res = self.client.post(
+            "/api/signup",
+            json={
+                "fullname": "Revoke Tester",
+                "email": "revoke@lspu.edu.ph",
+                "student_id": "2024-8888",
+                "program": "BSIT",
+                "password": "StrongPassword123",
+            },
+        )
+        self.assertEqual(res.status_code, 200)
+        token = res.json()["access_token"]
+        uid = res.json()["user"]["id"]
+        headers = {"Authorization": f"Bearer {token}"}
+
+        self.assertEqual(self.client.get(f"/api/mood/{uid}", headers=headers).status_code, 200)
+        self.assertEqual(self.client.post("/api/logout", headers=headers).status_code, 200)
+        self.assertEqual(self.client.get(f"/api/mood/{uid}", headers=headers).status_code, 401)
+
+        # Test B/F: Forged JWT rejected
+        forged = self.client.get(f"/api/mood/{uid}", headers={"Authorization": "Bearer a.b.c"})
+        self.assertEqual(forged.status_code, 401)
 
 
 if __name__ == "__main__":

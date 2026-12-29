@@ -450,37 +450,12 @@ export function handleDemoApiRequest(
     );
   }
 
-  // 2. Login
+  // 2. Login (only active when explicit dev/demo fallback is enabled; never embeds admin/staff passwords)
   if (cleanUrl.endsWith('/api/login') && normMethod === 'POST') {
     const email = (body?.email || '').toLowerCase().trim();
     const password = body?.password || '';
 
-    // Primary Admin
-    if (email === 'adminkapeeryu@edu.ph') {
-      if (password === 'adminpiyu123') {
-        return {
-          status: 'success',
-          message: 'Welcome back, adminkapeeryu@edu.ph',
-          user: DEMO_ADMIN_USER
-        };
-      }
-      throw new Error('Invalid email or password');
-    }
-
-    // Staff
-    if (email === 'kapeeryu@mindguard.edu.ph') {
-      if (password === 'kapeeryu123') {
-        return {
-          status: 'success',
-          message: 'Welcome back, kapeeryu@mindguard.edu.ph',
-          user: DEMO_STAFF_USER
-        };
-      }
-      throw new Error('Invalid email or password');
-    }
-
-    // Demo student login (accepts student logins with password)
-    if (email.includes('@') && password) {
+    if (email.includes('@') && password.length >= 6) {
       return {
         status: 'success',
         message: `Welcome back, ${email}`,
@@ -741,20 +716,21 @@ function getNextDemoAffirmation(): string {
 
 export function initDemoInterceptors(): void {
   const apiBase = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+  const allowDemoFallback = import.meta.env.DEV || import.meta.env.VITE_ENABLE_DEMO_FALLBACK === 'true';
+
   if (apiBase) {
     axios.defaults.baseURL = apiBase;
   }
 
-  // A. Hook Axios for /api/admin calls
+  // A. Hook Axios for /api/ calls (mock fallback only in explicit dev/demo mode)
   axios.interceptors.response.use(
     response => response,
     async error => {
       const config = error.config;
-      if (config && config.url && config.url.includes('/api/')) {
+      if (allowDemoFallback && config && config.url && config.url.includes('/api/')) {
         try {
           const fallbackData = handleDemoApiRequest(config.url, config.method, config.data);
           if (fallbackData !== null) {
-            console.info(`[MindGuard Demo Mode] Handled axios fallback for ${config.method?.toUpperCase()} ${config.url}`);
             return {
               data: fallbackData,
               status: 200,
@@ -771,7 +747,7 @@ export function initDemoInterceptors(): void {
     }
   );
 
-  // B. Hook window.fetch for /api/ calls
+  // B. Hook window.fetch for /api/ calls (rewrites to VITE_API_BASE_URL when set)
   if (typeof window !== 'undefined' && window.fetch) {
     const nativeFetch = window.fetch.bind(window);
 
@@ -795,11 +771,9 @@ export function initDemoInterceptors(): void {
 
       try {
         const response = await nativeFetch(targetInput, init);
-        // If server returned 404 or 502/503 for an API call (typical of static GitHub Pages hosting)
-        if (!response.ok && (response.status === 404 || response.status >= 500)) {
+        if (allowDemoFallback && !response.ok && (response.status === 404 || response.status >= 500)) {
           const fallbackData = handleDemoApiRequest(url, init?.method, init?.body);
           if (fallbackData !== null) {
-            console.info(`[MindGuard Demo Mode] Handled fetch fallback for ${init?.method || 'GET'} ${url} (status was ${response.status})`);
             return new Response(JSON.stringify(fallbackData), {
               status: 200,
               headers: { 'Content-Type': 'application/json' }
@@ -808,22 +782,21 @@ export function initDemoInterceptors(): void {
         }
         return response;
       } catch (networkError: any) {
-        // Network error (e.g. backend server completely offline or cross-origin refused)
-        try {
-          const fallbackData = handleDemoApiRequest(url, init?.method, init?.body);
-          if (fallbackData !== null) {
-            console.info(`[MindGuard Demo Mode] Handled fetch offline fallback for ${init?.method || 'GET'} ${url}`);
-            return new Response(JSON.stringify(fallbackData), {
-              status: 200,
+        if (allowDemoFallback) {
+          try {
+            const fallbackData = handleDemoApiRequest(url, init?.method, init?.body);
+            if (fallbackData !== null) {
+              return new Response(JSON.stringify(fallbackData), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' }
+              });
+            }
+          } catch (demoErr: any) {
+            return new Response(JSON.stringify({ detail: demoErr.message }), {
+              status: 400,
               headers: { 'Content-Type': 'application/json' }
             });
           }
-        } catch (demoErr: any) {
-          // If demo handler explicitly rejected (e.g. wrong password)
-          return new Response(JSON.stringify({ detail: demoErr.message }), {
-            status: 400,
-            headers: { 'Content-Type': 'application/json' }
-          });
         }
         throw networkError;
       }

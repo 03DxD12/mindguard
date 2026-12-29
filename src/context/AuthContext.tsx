@@ -180,6 +180,13 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   const logout = () => {
+    const token = StorageService.get<string | null>(StorageService.KEYS.TOKEN, null);
+    if (token) {
+      fetch('/api/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    }
     setUser(null);
     setEncryptionKey(null);
     StorageService.remove(StorageService.KEYS.SESSION);

@@ -12,8 +12,9 @@ Architecture:
                → Mood Analytics / Risk Monitoring / Staff Dashboard
 """
 
-from fastapi import FastAPI, HTTPException, Depends, Header
+from fastapi import FastAPI, HTTPException, Depends, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Tuple
 from collections import defaultdict, deque
@@ -27,6 +28,7 @@ import os
 import datetime
 import hashlib
 import secrets
+import threading
 import time
 import unicodedata
 import numpy as np
@@ -116,6 +118,7 @@ def create_access_token(user_id: int, role: str, email: str, expires_hours: int 
         "sub": user_id,
         "role": role,
         "email": email,
+        "jti": secrets.token_hex(16),
         "exp": int(time.time()) + expires_hours * 3600,
     }, separators=(",", ":")).encode("utf-8"))
     signing_input = f"{header}.{payload}".encode("ascii")
@@ -136,10 +139,23 @@ def verify_access_token(token: str) -> Dict:
     except Exception:
         raise HTTPException(status_code=401, detail="Invalid or expired authentication token")
 
-def get_current_user(authorization: Optional[str] = Header(None)) -> Dict:
+def get_current_user(authorization: Optional[str] = Header(None), db: Session = Depends(get_db)) -> Dict:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Authentication required")
-    return verify_access_token(authorization[7:].strip())
+    token = authorization[7:].strip()
+    payload = verify_access_token(token)
+    jti = payload.get("jti")
+    if jti and db.query(models.RevokedToken).filter(models.RevokedToken.jti == jti).first():
+        raise HTTPException(status_code=401, detail="Session has been revoked")
+    user = db.query(models.User).filter(models.User.id == int(payload.get("sub", -1))).first()
+    if not user:
+        raise HTTPException(status_code=401, detail="Account no longer exists")
+    return {
+        **payload,
+        "role": user.role,
+        "email": user.email,
+        "is_primary_admin": bool(user.is_primary_admin),
+    }
 
 def require_owner(user_id: int, current_user: Dict) -> None:
     if int(current_user.get("sub", -1)) != int(user_id):
@@ -162,24 +178,77 @@ ALLOWED_ORIGINS = [
     if origin.strip()
 ]
 
-app = FastAPI(title="MindGuard Hybrid AI Chatbot (ML + DL + Semantic)")
+_RATE_LOCK = threading.Lock()
+_RATE_BUCKETS: Dict[Tuple[str, str], deque] = defaultdict(deque)
+MAX_REQUEST_BYTES = 1_048_576  # 1 MB
+
+def _rate_limit_rule(path: str) -> Tuple[str, int, int]:
+    if path in ("/api/login", "/api/signup"):
+        return ("auth", 15, 60)
+    if path == "/api/chat":
+        return ("chat", 40, 60)
+    return ("api", 180, 60)
+
+app = FastAPI(
+    title="MindGuard Hybrid AI Chatbot (ML + DL + Semantic)",
+    docs_url="/docs" if os.getenv("MINGUARD_ENABLE_DOCS", "false").lower() == "true" else None,
+    redoc_url=None,
+)
+
+@app.middleware("http")
+async def security_and_anti_clone_middleware(request: Request, call_next):
+    path = request.url.path
+    origin = request.headers.get("origin")
+
+    # Reject browser requests from unauthorized origins (non-OPTIONS)
+    if path.startswith("/api/") and origin and request.method != "OPTIONS":
+        if origin not in ALLOWED_ORIGINS:
+            return JSONResponse(status_code=403, content={"detail": "Origin not authorized"})
+
+    # Enforce request body size limit
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > MAX_REQUEST_BYTES:
+        return JSONResponse(status_code=413, content={"detail": "Request payload too large"})
+
+    # Sliding-window IP rate limiting on /api/ routes (skip in unit tests if disabled)
+    if path.startswith("/api/") and request.method != "OPTIONS" and os.getenv("MINGUARD_DISABLE_RATE_LIMIT") != "true":
+        client_ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "unknown")).split(",")[0].strip()
+        bucket_name, max_hits, window_sec = _rate_limit_rule(path)
+        now = time.time()
+        with _RATE_LOCK:
+            q = _RATE_BUCKETS[(client_ip, bucket_name)]
+            while q and now - q[0] > window_sec:
+                q.popleft()
+            if len(q) >= max_hits:
+                return JSONResponse(status_code=429, content={"detail": "Too many requests. Please slow down."})
+            q.append(now)
+
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 # =============================================================================
 # DATA MODELS (Pydantic Schemas)
 # =============================================================================
 class ChatRequest(BaseModel):
-    message: str
+    message: str = Field(..., max_length=2000)
     history: Optional[List[str]] = []
-    session_id: Optional[str] = "default"
+    session_id: Optional[str] = Field("default", max_length=100)
     turn: int = 0
-    mood: Optional[str] = "Okay"
+    mood: Optional[str] = Field("Okay", max_length=40)
 
 class ChatResponse(BaseModel):
     response: str
@@ -2038,8 +2107,9 @@ def get_daily_affirmation(mood: Optional[str] = None, db: Session = Depends(get_
 
 
 @app.get("/api/affirmations/daily/{user_id}")
-def get_daily_affirmation_by_user(user_id: int, db: Session = Depends(get_db)):
+def get_daily_affirmation_by_user(user_id: int, db: Session = Depends(get_db), current_user: Dict = Depends(get_current_user)):
     """Mood-aware daily affirmation alias for a specific user."""
+    require_owner(user_id, current_user)
     latest_mood = (
         db.query(models.MoodLog)
         .filter(models.MoodLog.user_id == user_id)
@@ -2136,6 +2206,15 @@ def signup(req: CreateStudentRequest, db: Session = Depends(get_db)):
     token = create_access_token(new_user.id, new_user.role, new_user.email)
     return {"status": "success", "message": "Sign up successful", "user": user_payload, "access_token": token}
 
+@app.post("/api/logout")
+def logout(current_user: Dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    jti = current_user.get("jti")
+    exp = int(current_user.get("exp", int(time.time())))
+    if jti and not db.query(models.RevokedToken).filter(models.RevokedToken.jti == jti).first():
+        db.add(models.RevokedToken(jti=jti, expires_at=exp))
+        db.commit()
+    return {"status": "success", "message": "Logged out"}
+
 @app.put("/api/profile/password/{user_id}")
 def update_password(user_id: int, req: UpdatePasswordRequest, db: Session = Depends(get_db), current_user: Dict = Depends(get_current_user)):
     require_owner(user_id, current_user)
@@ -2203,9 +2282,8 @@ def get_admins(db: Session = Depends(get_db), current_user: Dict = Depends(requi
     ]
 
 @app.post("/api/admin/admins")
-def create_admin(req: CreateAdminRequest, requester_email: str, db: Session = Depends(get_db), current_user: Dict = Depends(require_admin)):
-    requester = db.query(models.User).filter(models.User.email == requester_email).first()
-    if not requester or not requester.is_primary_admin:
+def create_admin(req: CreateAdminRequest, requester_email: Optional[str] = None, db: Session = Depends(get_db), current_user: Dict = Depends(require_admin)):
+    if not current_user.get("is_primary_admin"):
         raise HTTPException(status_code=403, detail="Only the Primary Admin can create new administrators.")
     if db.query(models.User).filter(models.User.email == req.email).first():
         raise HTTPException(status_code=400, detail="Email already registered")
@@ -2219,7 +2297,7 @@ def create_admin(req: CreateAdminRequest, requester_email: str, db: Session = De
     )
     db.add(new_admin)
     audit = models.AdminAuditLog(
-        actor_admin_email=requester_email,
+        actor_admin_email=current_user["email"],
         action_type="CREATED_ADMIN",
         target_email=req.email
     )
@@ -2228,9 +2306,8 @@ def create_admin(req: CreateAdminRequest, requester_email: str, db: Session = De
     return {"status": "success", "message": f"Admin {req.email} successfully created."}
 
 @app.put("/api/admin/admins/{user_id}")
-def update_admin(user_id: int, req: UpdateAdminRequest, requester_email: str, db: Session = Depends(get_db), current_user: Dict = Depends(require_admin)):
-    requester = db.query(models.User).filter(models.User.email == requester_email).first()
-    if not requester or not requester.is_primary_admin:
+def update_admin(user_id: int, req: UpdateAdminRequest, requester_email: Optional[str] = None, db: Session = Depends(get_db), current_user: Dict = Depends(require_admin)):
+    if not current_user.get("is_primary_admin"):
         raise HTTPException(status_code=403, detail="Only the Primary Admin can edit other administrators.")
     admin = db.query(models.User).filter(models.User.id == user_id, models.User.role == "admin").first()
     if not admin:
@@ -2242,9 +2319,8 @@ def update_admin(user_id: int, req: UpdateAdminRequest, requester_email: str, db
     return {"status": "success"}
 
 @app.delete("/api/admin/admins/{user_id}")
-def delete_admin(user_id: int, requester_email: str, db: Session = Depends(get_db), current_user: Dict = Depends(require_admin)):
-    requester = db.query(models.User).filter(models.User.email == requester_email).first()
-    if not requester or not requester.is_primary_admin:
+def delete_admin(user_id: int, requester_email: Optional[str] = None, db: Session = Depends(get_db), current_user: Dict = Depends(require_admin)):
+    if not current_user.get("is_primary_admin"):
         raise HTTPException(status_code=403, detail="Only the Primary Admin can delete administrators.")
     admin = db.query(models.User).filter(models.User.id == user_id, models.User.role == "admin").first()
     if not admin:
@@ -2253,7 +2329,7 @@ def delete_admin(user_id: int, requester_email: str, db: Session = Depends(get_d
         raise HTTPException(status_code=400, detail="Cannot delete the Primary Admin.")
     db.delete(admin)
     audit = models.AdminAuditLog(
-        actor_admin_email=requester_email,
+        actor_admin_email=current_user["email"],
         action_type="DELETED_ADMIN",
         target_email=admin.email
     )
@@ -2381,10 +2457,7 @@ def get_staff(db: Session = Depends(get_db), current_user: Dict = Depends(requir
     ]
 
 @app.post("/api/admin/staff")
-def create_staff(req: CreateStaffRequest, requester_email: str, db: Session = Depends(get_db), current_user: Dict = Depends(require_admin)):
-    requester = db.query(models.User).filter(models.User.email == requester_email).first()
-    if not requester or requester.role != "admin":
-        raise HTTPException(status_code=403, detail="Only admins can create staff accounts.")
+def create_staff(req: CreateStaffRequest, requester_email: Optional[str] = None, db: Session = Depends(get_db), current_user: Dict = Depends(require_admin)):
     if db.query(models.User).filter(models.User.email == req.email).first():
         raise HTTPException(status_code=400, detail="Email already registered")
     new_staff = models.User(
@@ -2397,7 +2470,7 @@ def create_staff(req: CreateStaffRequest, requester_email: str, db: Session = De
     )
     db.add(new_staff)
     audit = models.AdminAuditLog(
-        actor_admin_email=requester_email,
+        actor_admin_email=current_user["email"],
         action_type="CREATED_STAFF",
         target_email=req.email
     )
@@ -2406,10 +2479,7 @@ def create_staff(req: CreateStaffRequest, requester_email: str, db: Session = De
     return {"status": "success", "message": f"Staff {req.email} created successfully."}
 
 @app.put("/api/admin/staff/{user_id}")
-def update_staff(user_id: int, req: UpdateStaffRequest, requester_email: str, db: Session = Depends(get_db), current_user: Dict = Depends(require_admin)):
-    requester = db.query(models.User).filter(models.User.email == requester_email).first()
-    if not requester or requester.role != "admin":
-        raise HTTPException(status_code=403, detail="Only admins can edit staff accounts.")
+def update_staff(user_id: int, req: UpdateStaffRequest, requester_email: Optional[str] = None, db: Session = Depends(get_db), current_user: Dict = Depends(require_admin)):
     staff = db.query(models.User).filter(models.User.id == user_id, models.User.role == "staff").first()
     if not staff:
         raise HTTPException(status_code=404, detail="Staff not found")
@@ -2417,7 +2487,7 @@ def update_staff(user_id: int, req: UpdateStaffRequest, requester_email: str, db
     staff.email = req.email
     staff.program = req.role
     audit = models.AdminAuditLog(
-        actor_admin_email=requester_email,
+        actor_admin_email=current_user["email"],
         action_type="UPDATED_STAFF",
         target_email=req.email
     )
@@ -2426,15 +2496,12 @@ def update_staff(user_id: int, req: UpdateStaffRequest, requester_email: str, db
     return {"status": "success"}
 
 @app.delete("/api/admin/staff/{user_id}")
-def delete_staff(user_id: int, requester_email: str, db: Session = Depends(get_db), current_user: Dict = Depends(require_admin)):
-    requester = db.query(models.User).filter(models.User.email == requester_email).first()
-    if not requester or requester.role != "admin":
-        raise HTTPException(status_code=403, detail="Only admins can delete staff accounts.")
+def delete_staff(user_id: int, requester_email: Optional[str] = None, db: Session = Depends(get_db), current_user: Dict = Depends(require_admin)):
     staff = db.query(models.User).filter(models.User.id == user_id, models.User.role == "staff").first()
     if not staff:
         raise HTTPException(status_code=404, detail="Staff not found")
     audit = models.AdminAuditLog(
-        actor_admin_email=requester_email,
+        actor_admin_email=current_user["email"],
         action_type="DELETED_STAFF",
         target_email=staff.email
     )
@@ -2512,11 +2579,12 @@ def get_system_logs(db: Session = Depends(get_db), current_user: Dict = Depends(
 
 # ── AI TRANSPARENCY ENDPOINT ──────────────────────────────────────────
 @app.get("/api/ai/decisions/{session_id}")
-def get_ai_decisions(session_id: str, limit: int = 20, db: Session = Depends(get_db)):
-    """Responsible AI: View AI decision log for a session."""
+def get_ai_decisions(session_id: str, limit: int = 20, db: Session = Depends(get_db), current_user: Dict = Depends(require_staff_or_admin)):
+    """Responsible AI: View AI decision log for a session (staff/admin only)."""
+    safe_limit = max(1, min(limit, 100))
     decisions = db.query(models.AIDecisionLog).filter(
         models.AIDecisionLog.session_id == session_id
-    ).order_by(models.AIDecisionLog.timestamp.desc()).limit(limit).all()
+    ).order_by(models.AIDecisionLog.timestamp.desc()).limit(safe_limit).all()
     return [
         {
             "id": d.id,

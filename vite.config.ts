@@ -5,6 +5,9 @@ import react from '@vitejs/plugin-react'
 export default defineConfig({
   plugins: [react()],
   base: "/mindguard/",
+  build: {
+    sourcemap: false,
+  },
   server: {
     proxy: {
       '/api': {
